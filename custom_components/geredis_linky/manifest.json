@@ -1,0 +1,13 @@
+{
+  "domain": "geredis_linky",
+  "name": "Geredis Linky",
+  "codeowners": ["@flagadajones"],
+  "config_flow": true,
+  "dependencies": ["recorder"],
+  "documentation": "https://github.com/flagadajones/ha-linkygered",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/flagadajones/ha-linkygered/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

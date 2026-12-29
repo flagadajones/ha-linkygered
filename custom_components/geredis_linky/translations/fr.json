@@ -1,0 +1,33 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "description": "Connectez-vous avec votre compte de l'espace client Linky Geredis (espace-client.linkygeredis.fr).",
+        "data": { "username": "Adresse e-mail", "password": "Mot de passe" }
+      },
+      "reauth_confirm": {
+        "title": "Nouvelle connexion",
+        "description": "Le portail a refusé les identifiants de {username}. Si le mot de passe a expiré, renouvelez-le d'abord sur le portail.",
+        "data": { "password": "Mot de passe" }
+      }
+    },
+    "error": {
+      "account_action_required": "Votre compte demande une action sur le portail (mot de passe expiré ou validation en attente).",
+      "cannot_connect": "Le portail Geredis est injoignable ou a renvoyé une réponse inattendue.",
+      "invalid_auth": "Adresse e-mail ou mot de passe incorrect.",
+      "no_meter": "Aucun compteur n'est rattaché à ce compte.",
+      "unknown": "Erreur inattendue, consultez les journaux."
+    },
+    "abort": {
+      "already_configured": "Ce compte est déjà configuré.",
+      "reauth_successful": "Connexion mise à jour."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "last_day_energy": { "name": "Consommation du dernier jour mesuré" },
+      "last_day": { "name": "Dernier jour mesuré" },
+      "max_power": { "name": "Dernière puissance maximale" }
+    }
+  }
+}
