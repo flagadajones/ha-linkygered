@@ -52,6 +52,7 @@ class FakePortal:
         self.curve_days: list[date] = []
         self.production: dict[date, tuple[float, float]] = {}
         self.ignore_groups = False
+        self.slots = ("HP", "HC")
         self.optional_status = 200
         self.daily: dict[date, tuple[float, float]] = {}
         self.requests: list[dict] = []
@@ -152,7 +153,7 @@ class FakePortal:
                     for d, v in days.items()
                 ],
             }
-            for i, mnemo in enumerate(("HP", "HC"))
+            for i, mnemo in enumerate(self.slots)
         ]
         powers = [
             {

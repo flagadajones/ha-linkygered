@@ -214,3 +214,30 @@ def test_field_names_hide_values():
         "b",
         "b.c",
     ]
+
+
+def tempo_curve(day):
+    points = api.parse_load_curve(curve_payload(curve_values(day)))
+    return api.curve_by_day(points)
+
+
+def test_tempo_split_follows_color_change():
+    day = date(2026, 12, 7)
+    daily = {
+        day - timedelta(days=1): {"BUHC": 8, "BUHP": 16, "RHP": 0},
+        day: {"BUHC": 6, "BUHP": 0, "RHC": 2, "RHP": 15},
+    }
+    split = api.split_tempo(daily, tempo_curve(day))[day]
+    totals = {slot: sum(hours.values()) for slot, hours in split.items()}
+    assert totals == {"BUHC": 6, "BUHP": 0, "BCHC": 0, "BCHP": 0, "RHC": 2, "RHP": 16}
+    assert split["BUHC"][api.day_start(day)] == 1
+    assert split["RHC"][api.day_start(day) + timedelta(hours=22)] == 1
+    assert all(len(hours) == 24 for hours in split.values())
+
+
+def test_tempo_split_rejects_mismatch_and_other_tariffs():
+    day = date(2026, 12, 7)
+    curve = tempo_curve(day)
+    assert api.split_tempo({day: {"BUHC": 12, "BUHP": 12}}, curve) == {}
+    assert api.split_tempo({day: {"HC": 8, "HP": 16}}, curve) == {}
+    assert api.split_tempo({}, curve) == {}

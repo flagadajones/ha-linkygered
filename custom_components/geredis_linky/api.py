@@ -40,6 +40,13 @@ MAX_REDIRECTS = 5
 HOUR = timedelta(hours=1)
 STALE_INDEX = timedelta(days=7)
 
+# Tempo : la couleur change à 6 h, les heures creuses vont de 22 h à 6 h.
+TEMPO_COLORS = ("BU", "BC", "R")
+TEMPO_DAY_START = 6
+TEMPO_NIGHT_START = 22
+# Les relevés par poste sont arrondis au kWh : écart admis avec la courbe.
+TEMPO_TOLERANCE = 1.5
+
 # Postes du fournisseur (tarif souscrit), puis ceux du distributeur.
 BLOCKS = ("blocFournisseur", "blocGRD")
 
@@ -637,4 +644,44 @@ def merge_energy(
         hours = {begin + HOUR * n: 0.0 for n in range((end - begin) // HOUR)}
         hours[begin] = sum(daily[day].values())
         result[day] = DayEnergy(hours, False)
+    return result
+
+
+def split_tempo(
+    daily: dict[date, dict[str, float]],
+    curve: dict[date, dict[datetime, float]],
+) -> dict[date, dict[str, dict[datetime, float]]]:
+    """Répartir la courbe de charge entre les six postes Tempo, par heure.
+
+    Seuls les jours où le résultat concorde avec les relevés sont renvoyés.
+    """
+    slots = [color + kind for color in TEMPO_COLORS for kind in ("HC", "HP")]
+
+    def color_of(day: date) -> str | None:
+        # Seules les heures pleines désignent sans ambiguïté la couleur du jour.
+        used = {c: daily.get(day, {}).get(f"{c}HP", 0.0) for c in TEMPO_COLORS}
+        color = max(used, key=lambda c: used[c])
+        return color if used[color] > 0 else None
+
+    result = {}
+    for day, hours in curve.items():
+        if day not in daily or (color := color_of(day)) is None:
+            continue
+        previous = color_of(day - timedelta(days=1)) or color
+        split = {slot: dict.fromkeys(hours, 0.0) for slot in slots}
+        for when, energy in hours.items():
+            hour = when.astimezone(PARIS).hour
+            if hour < TEMPO_DAY_START:
+                slot = f"{previous}HC"
+            elif hour >= TEMPO_NIGHT_START:
+                slot = f"{color}HC"
+            else:
+                slot = f"{color}HP"
+            split[slot][when] = energy
+        if all(
+            abs(sum(split[slot].values()) - daily[day].get(slot, 0.0))
+            <= TEMPO_TOLERANCE
+            for slot in slots
+        ):
+            result[day] = split
     return result

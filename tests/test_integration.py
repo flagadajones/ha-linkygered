@@ -158,6 +158,25 @@ async def test_updates_do_not_double_count(hass, entry, portal, today):
     assert (await read(hass))[-1]["sum"] == pytest.approx(expected)
 
 
+async def test_tempo_hours_replace_daily_total(hass, entry, portal, today):
+    portal.slots = ("BUHP", "BUHC")
+    portal.daily = {today - timedelta(days=n): (16, 8) for n in range(60, 0, -1)}
+    await setup(hass, entry)
+    peak = f"{DOMAIN}:17000000000001_buhp"
+    assert len([r for r in await read(hass, peak) if r["state"]]) == 60
+
+    # La courbe arrive ensuite : le détail remplace le total, sans l'ajouter.
+    day = today - timedelta(days=3)
+    portal.curve_days = [day]
+    await refresh(hass, entry)
+    rows = await read(hass, peak)
+    start = api.day_start(day).timestamp()
+    end = api.day_start(day + timedelta(days=1)).timestamp()
+    used = [r for r in rows if start <= r["start"] < end and r["state"]]
+    assert [r["state"] for r in used] == [1] * 16
+    assert rows[-1]["sum"] == 60 * 16
+
+
 async def test_production(hass, entry, portal, today):
     portal.daily = {today - timedelta(days=n): (10, 6) for n in range(3, 0, -1)}
     portal.ignore_groups = True

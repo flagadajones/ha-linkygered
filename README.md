@@ -32,7 +32,7 @@ serait comptée en double.
 | Statistique | Contenu |
 |---|---|
 | `Linky <n°>` | Total, par heure si la courbe de charge est disponible |
-| `Linky <n°> <poste>` | Un total par jour et par poste (HP, HC...) |
+| `Linky <n°> <poste>` | Par poste (HP, HC...) : un total par jour, ou par heure en Tempo |
 | `Linky <n°> distributeur <poste>` | Idem, avec les postes du distributeur s'ils diffèrent |
 | `Linky <n°> production` | Énergie injectée par jour, à ajouter en **retour au réseau** |
 
@@ -41,6 +41,10 @@ Le premier import couvre jusqu'à deux ans et peut durer quelques minutes.
 Sans courbe de charge, le total de la journée est placé à minuit : les vues par
 jour, mois et année sont justes, mais pas le détail horaire. L'enregistrement et
 la collecte de la courbe s'activent dans l'espace client.
+
+En **Tempo**, la courbe de charge est répartie par heure entre les six postes :
+heures creuses de 22 h à 6 h, changement de couleur à 6 h. Un jour dont le
+résultat s'écarte des relevés de plus de 1,5 kWh garde un total journalier.
 
 Deux autres statistiques peuvent être affichées avec une carte **Graphique de
 statistiques** :

@@ -45,6 +45,7 @@ from .api import (
     day_start,
     merge_energy,
     power_by_hour,
+    split_tempo,
 )
 from .const import DOMAIN, HISTORY_DAYS, REFRESH_DAYS, UPDATE_INTERVAL
 
@@ -172,7 +173,12 @@ class GeredisCoordinator(DataUpdateCoordinator[dict[str, MeterData]]):
         )
 
         await self._import(total_id, name, merge_energy(measures.main.daily, curve))
-        await self._import_slots(prefix, name, measures.main.daily)
+        await self._import_slots(
+            prefix,
+            name,
+            measures.main.daily,
+            split_tempo(measures.main.daily, curve),
+        )
         if _slot_names(measures.distributor.daily) - _slot_names(measures.main.daily):
             await self._import_slots(
                 f"{prefix}_grd", f"{name} distributeur", measures.distributor.daily
@@ -232,15 +238,23 @@ class GeredisCoordinator(DataUpdateCoordinator[dict[str, MeterData]]):
         return max(oldest, min(last_day, today - timedelta(days=REFRESH_DAYS)))
 
     async def _import_slots(
-        self, prefix: str, name: str, daily: dict[date, dict[str, float]]
+        self,
+        prefix: str,
+        name: str,
+        daily: dict[date, dict[str, float]],
+        hourly: dict[date, dict[str, dict[datetime, float]]] | None = None,
     ) -> None:
-        """Importer un total journalier par poste."""
+        """Importer chaque poste, par heure si possible, sinon par jour."""
         slots: dict[str, dict[date, DayEnergy]] = {}
         for day, values in daily.items():
             for slot, energy in values.items():
                 slots.setdefault(slot, {})[day] = DayEnergy(
                     {day_start(day): energy}, False
                 )
+        for day, split in (hourly or {}).items():
+            for slot, hours in split.items():
+                if slot in slots:
+                    slots[slot][day] = DayEnergy(hours, True)
         for slot, days in slots.items():
             await self._import(f"{prefix}_{slugify(slot)}", f"{name} {slot}", days)
 
