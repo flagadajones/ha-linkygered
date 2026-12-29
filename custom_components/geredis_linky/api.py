@@ -27,6 +27,7 @@ PARIS = ZoneInfo("Europe/Paris")
 
 GROUP_LOAD_CURVE = "0"
 GROUP_CONSUMPTION = "2"
+GROUP_PRODUCTION = "3"
 GROUP_MAX_POWER = "4"
 
 # Codes renvoyés par le portail alors que l'identifiant et le mot de passe
@@ -37,6 +38,10 @@ STATE_PENDING_VALIDATION = "6"
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=180)
 MAX_REDIRECTS = 5
 HOUR = timedelta(hours=1)
+STALE_INDEX = timedelta(days=7)
+
+# Postes du fournisseur (tarif souscrit), puis ceux du distributeur.
+BLOCKS = ("blocFournisseur", "blocGRD")
 
 
 class GeredisError(Exception):
@@ -61,23 +66,52 @@ class Meter:
 
     id: Any
     reference: str
+    status: str | None = None
+    voltage: str | None = None
+    contract_start: date | None = None
 
 
 @dataclass(frozen=True)
 class MaxPower:
     """Puissance maximale atteinte pendant une journée."""
 
-    when: datetime
+    day: date
     volt_amperes: float
+
+
+@dataclass(frozen=True)
+class Index:
+    """Index d'un poste, en kWh."""
+
+    day: date
+    energy: float
+
+
+@dataclass
+class Readings:
+    """Relevés d'un des deux découpages : fournisseur ou distributeur."""
+
+    # Consommation en kWh par jour, puis par poste horosaisonnier.
+    daily: dict[date, dict[str, float]] = field(default_factory=dict)
+    # Dernier index connu de chaque poste encore utilisé.
+    indexes: dict[str, Index] = field(default_factory=dict)
+    calendar: str | None = None
 
 
 @dataclass
 class Measures:
     """Mesures lues sur le portail."""
 
-    # Consommation en kWh par jour, puis par poste horosaisonnier.
-    daily: dict[date, dict[str, float]] = field(default_factory=dict)
-    max_power: MaxPower | None = None
+    # Relevés du fournisseur, à défaut ceux du distributeur.
+    main: Readings = field(default_factory=Readings)
+    distributor: Readings = field(default_factory=Readings)
+    # Totaux en kWh, par (année, mois) et par année.
+    monthly: dict[tuple[int, int], float] = field(default_factory=dict)
+    yearly: dict[int, float] = field(default_factory=dict)
+    # Code de la nature du dernier relevé (réel, estimé...).
+    reading_nature: str | None = None
+    # Puissance maximale de chaque jour connu, dans l'ordre.
+    max_powers: list[MaxPower] = field(default_factory=list)
 
 
 @dataclass
@@ -106,6 +140,8 @@ class GeredisClient:
         self._portal_url = portal_url
         self._api_url = f"{portal_url}/application"
         self._token: str | None = None
+        # Noms des champs reçus, sans leurs valeurs, pour le diagnostic.
+        self.fields: dict[str, list[str]] = {}
 
     async def login(self) -> None:
         """Se connecter et obtenir un jeton (OAuth2 avec PKCE)."""
@@ -184,12 +220,30 @@ class GeredisClient:
             "/rest/produits/pointsAccesServicesClient",
             params={"expand": "pointDeService(espaceDeLivraison)"},
         )
+        self.fields["meters"] = field_names(payload)
         return parse_meters(payload)
 
     async def get_measures(self, meter: Meter, start: datetime) -> Measures:
-        """Lire les consommations journalières et la puissance maximale."""
+        """Lire les consommations, les index et les puissances maximales."""
         payload = await self._history(meter, start, GROUP_CONSUMPTION, GROUP_MAX_POWER)
-        return Measures(parse_daily(payload), parse_max_power(payload))
+        self.fields["measures"] = field_names(payload)
+        return parse_measures(payload)
+
+    async def get_production(self, meter: Meter, start: datetime) -> Readings:
+        """Lire la production, vide si le point n'injecte rien."""
+        try:
+            payload = await self._history(meter, start, GROUP_PRODUCTION)
+        except GeredisRequestRejected:
+            return Readings()
+        self.fields["production"] = field_names(payload)
+        return parse_measures(payload).main
+
+    async def get_load_curve_state(self, meter: Meter, action: str) -> str | None:
+        """Lire l'état de la collecte ou de l'enregistrement de la courbe."""
+        payload = await self._api(
+            "GET", f"/rest/produits/pointsAccesServicesClient/{meter.id}/{action}"
+        )
+        return _code(payload)
 
     async def get_load_curve(
         self, meter: Meter, start: datetime
@@ -199,6 +253,7 @@ class GeredisClient:
             payload = await self._history(meter, start, GROUP_LOAD_CURVE)
         except GeredisRequestRejected:
             return []
+        self.fields["load_curve"] = field_names(payload)
         return parse_load_curve(payload)
 
     async def _history(self, meter: Meter, start: datetime, *groups: str) -> Any:
@@ -292,6 +347,48 @@ def _number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _code(value: Any) -> str | None:
+    """Lire le code d'une énumération, fournie seule ou dans un objet."""
+    if isinstance(value, dict):
+        value = value.get("code")
+    return None if value is None else str(value)
+
+
+def _label(value: Any) -> str | None:
+    """Lire le libellé d'une énumération."""
+    if isinstance(value, dict):
+        value = value.get("libelle") or value.get("code")
+    return None if value is None else str(value)
+
+
+def _date(value: Any) -> date | None:
+    """Lire une date au format du portail ou au format ISO."""
+    for text, pattern in ((str(value), "%d/%m/%Y"), (str(value)[:10], "%Y-%m-%d")):
+        try:
+            return datetime.strptime(text, pattern).date()
+        except ValueError:
+            continue
+    return None
+
+
+def field_names(payload: Any) -> list[str]:
+    """Lister les chemins des champs d'une réponse, sans aucune valeur."""
+    names: set[str] = set()
+
+    def visit(value: Any, path: str) -> None:
+        if isinstance(value, list):
+            for item in value:
+                visit(item, path)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                child = f"{path}.{key}" if path else str(key)
+                names.add(child)
+                visit(item, child)
+
+    visit(payload, "")
+    return sorted(names)
+
+
 def _periods(payload: Any) -> list[dict[str, Any]]:
     if not isinstance(payload, dict):
         raise GeredisError("format d'historique inattendu")
@@ -308,67 +405,132 @@ def parse_meters(payload: Any) -> list[Meter]:
         point = item.get("pointDeService")
         reference = point.get("reference") if isinstance(point, dict) else None
         reference = str(reference or item.get("reference") or item["id"])
-        meters.setdefault(reference, Meter(item["id"], reference))
+        voltage = point.get("niveauDeTension") if isinstance(point, dict) else None
+        meters.setdefault(
+            reference,
+            Meter(
+                item["id"],
+                reference,
+                status=_label(item.get("statut")),
+                voltage=_label(voltage),
+                contract_start=_date(item.get("dateDebut")),
+            ),
+        )
     return list(meters.values())
 
 
-def parse_daily(payload: Any) -> dict[date, dict[str, float]]:
-    """Lire les consommations journalières par poste, en kWh."""
+def parse_measures(payload: Any) -> Measures:
+    """Lire l'historique des consommations et des puissances maximales."""
     periods = _periods(payload)
     # Une étiquette n'est détaillée qu'une fois, puis citée par son identifiant.
     labels: dict[str, dict[str, Any]] = {}
     for period in periods:
-        for block in ("blocFournisseur", "blocGRD"):
-            for slot in (period.get(block) or {}).get("postesHorosaisonnier") or []:
+        for block in BLOCKS:
+            for slot in _slots(period, block):
                 if isinstance(label := slot.get("etiquette"), dict):
                     labels[str(label.get("id"))] = label
 
-    result: dict[date, dict[str, float]] = {}
+    # Les deux blocs décrivent la même énergie : ne jamais les additionner.
+    chosen = [
+        next((b for b in BLOCKS if _has_daily_values(p, b)), BLOCKS[0]) for p in periods
+    ]
+    measures = Measures(
+        main=_parse_readings(periods, chosen, labels),
+        distributor=_parse_readings(periods, [BLOCKS[1]] * len(periods), labels),
+        max_powers=_parse_max_powers(periods),
+    )
+
+    last: date | None = None
+    for period, block in zip(periods, chosen, strict=True):
+        for slot in _slots(period, block):
+            for item in slot.get("consommationsMensuelles") or []:
+                if (energy := _energy(item, "consommation")) is not None:
+                    month = (int(item["annee"]), int(item["mois"]))
+                    measures.monthly[month] = measures.monthly.get(month, 0.0) + energy
+            for item in slot.get("consommationsAnnuelles") or []:
+                if (energy := _energy(item, "consommation")) is not None:
+                    year = int(item["annee"])
+                    measures.yearly[year] = measures.yearly.get(year, 0.0) + energy
+            for item in slot.get("consommationsJournalieres") or []:
+                day = _date(item.get("date"))
+                nature = _code(item.get("natureReleve"))
+                if day and nature and (last is None or day >= last):
+                    last, measures.reading_nature = day, nature
+    return measures
+
+
+def _slots(period: dict[str, Any], block: str) -> list[dict[str, Any]]:
+    return (period.get(block) or {}).get("postesHorosaisonnier") or []
+
+
+def _energy(item: dict[str, Any], key: str) -> float | None:
+    """Lire une énergie en kWh."""
+    energy = _number(item.get(key))
+    if energy is not None and item.get("uniteConsommation") == "Wh":
+        energy /= 1000
+    return energy
+
+
+def _has_daily_values(period: dict[str, Any], block: str) -> bool:
+    return any(
+        _energy(item, "consommation") is not None
+        for slot in _slots(period, block)
+        for item in slot.get("consommationsJournalieres") or []
+    )
+
+
+def _parse_readings(
+    periods: list[dict[str, Any]],
+    blocks: list[str],
+    labels: dict[str, dict[str, Any]],
+) -> Readings:
+    readings = Readings()
+    for period, block in zip(periods, blocks, strict=True):
+        if calendar := (period.get(block) or {}).get("libelleCalendrier"):
+            readings.calendar = str(calendar)
+        for slot in _slots(period, block):
+            label = slot.get("etiquette")
+            if not isinstance(label, dict):
+                label = labels.get(str(label), {"id": label})
+            name = str(label.get("mnemo") or label.get("libelle") or label.get("id"))
+            for item in slot.get("consommationsJournalieres") or []:
+                if (day := _date(item.get("date"))) is None:
+                    continue
+                if (energy := _energy(item, "consommation")) is not None:
+                    values = readings.daily.setdefault(day, {})
+                    values[name] = values.get(name, 0.0) + energy
+                index = _energy(item, "index")
+                known = readings.indexes.get(name)
+                if index is not None and (known is None or day >= known.day):
+                    readings.indexes[name] = Index(day, index)
+    readings.daily = dict(sorted(readings.daily.items()))
+    if readings.indexes:
+        # Écarter les postes d'une ancienne option tarifaire.
+        newest = max(index.day for index in readings.indexes.values())
+        readings.indexes = {
+            name: index
+            for name, index in readings.indexes.items()
+            if newest - index.day <= STALE_INDEX
+        }
+    return readings
+
+
+def _parse_max_powers(periods: list[dict[str, Any]]) -> list[MaxPower]:
+    """Lire la puissance maximale de chaque jour, en VA."""
+    powers: dict[date, float] = {}
     for period in periods:
-        # Les deux blocs décrivent la même énergie : ne jamais les additionner.
-        for block in ("blocFournisseur", "blocGRD"):
-            values = _parse_block(period.get(block) or {}, labels)
-            for day, name, energy in values:
-                slots = result.setdefault(day, {})
-                slots[name] = slots.get(name, 0.0) + energy
-            if values:
-                break
-    return dict(sorted(result.items()))
-
-
-def _parse_block(
-    block: dict[str, Any], labels: dict[str, dict[str, Any]]
-) -> list[tuple[date, str, float]]:
-    values = []
-    for slot in block.get("postesHorosaisonnier") or []:
-        label = slot.get("etiquette")
-        if not isinstance(label, dict):
-            label = labels.get(str(label), {"id": label})
-        name = str(label.get("mnemo") or label.get("libelle") or label.get("id"))
-        for item in slot.get("consommationsJournalieres") or []:
-            energy = _number(item.get("consommation"))
-            if energy is None:
-                continue
-            if item.get("uniteConsommation") == "Wh":
-                energy /= 1000
-            day = datetime.strptime(item["date"], "%d/%m/%Y").date()
-            values.append((day, name, energy))
-    return values
-
-
-def parse_max_power(payload: Any) -> MaxPower | None:
-    """Lire la puissance maximale du dernier jour disponible."""
-    powers = []
-    for period in _periods(payload):
-        for item in (period.get("puissancesMaximales") or {}).get(
-            "puissancesJournalieres"
-        ) or []:
-            if (value := _number(item.get("valeur"))) is None:
-                continue
-            if item.get("unitePuissance") != "VA":
-                value *= 1000  # kVA, unité par défaut du portail
-            powers.append(MaxPower(_parse_local(item), value))
-    return max(powers, key=lambda power: power.when, default=None)
+        block = period.get("puissancesMaximales") or {}
+        # Les maxima du mois et de l'année portent la date où ils ont eu lieu.
+        for key in ("Journalieres", "Mensuelles", "Annuelles"):
+            for item in block.get(f"puissances{key}") or []:
+                value = _number(item.get("puissanceMaximale"))
+                day = _date(item.get("dateMesure"))
+                if value is None or day is None:
+                    continue
+                if item.get("unitePuissance") != "VA":
+                    value *= 1000  # kVA, unité par défaut du portail
+                powers[day] = max(value, powers.get(day, 0.0))
+    return [MaxPower(day, value) for day, value in sorted(powers.items())]
 
 
 def _parse_local(item: dict[str, Any]) -> datetime:
@@ -443,6 +605,22 @@ def curve_by_day(
         else:
             result[day] = hours
     return result
+
+
+def power_by_hour(
+    points: list[tuple[datetime, float]],
+) -> dict[datetime, tuple[float, float, float]]:
+    """Renvoyer la puissance (min, moyenne, max) de chaque heure, en W."""
+    from_start = curve_labels_interval_start(points)
+    hours: dict[datetime, list[float]] = {}
+    for when, power in points:
+        inside = when if from_start else when - timedelta(seconds=1)
+        hour = inside.replace(minute=0, second=0)
+        hours.setdefault(hour, []).append(power)
+    return {
+        hour: (min(powers), sum(powers) / len(powers), max(powers))
+        for hour, powers in hours.items()
+    }
 
 
 def merge_energy(

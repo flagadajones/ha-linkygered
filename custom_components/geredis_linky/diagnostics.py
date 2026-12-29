@@ -18,21 +18,25 @@ async def async_get_config_entry_diagnostics(
         "last_update_success": coordinator.last_update_success,
         "meters": [
             {
-                "days": len(data.daily),
+                "days": len(data.measures.main.daily),
+                "days_with_production": len(data.production.daily),
+                "days_with_max_power": len(data.measures.max_powers),
                 "days_with_load_curve": len(data.curve),
                 "recent_days_kwh": [
                     {
                         "date": day.isoformat(),
-                        "slots": data.daily[day],
+                        "slots": data.measures.main.daily[day],
                         "load_curve_total": (
                             round(sum(data.curve[day].values()), 3)
                             if day in data.curve
                             else None
                         ),
                     }
-                    for day in sorted(data.daily)[-10:]
+                    for day in sorted(data.measures.main.daily)[-10:]
                 ],
             }
             for data in coordinator.data.values()
         ],
+        # Noms seulement : aide à repérer des données pas encore exploitées.
+        "portal_fields": coordinator.fields,
     }

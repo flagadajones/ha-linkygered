@@ -3,12 +3,17 @@
     "step": {
       "user": {
         "description": "Sign in with your Geredis Linky customer portal account (espace-client.linkygeredis.fr).",
-        "data": { "username": "Email", "password": "Password" }
+        "data": {
+          "username": "Email",
+          "password": "Password"
+        }
       },
       "reauth_confirm": {
         "title": "Sign in again",
         "description": "The portal rejected the credentials for {username}. If the password has expired, first renew it on the portal.",
-        "data": { "password": "Password" }
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "error": {
@@ -25,9 +30,105 @@
   },
   "entity": {
     "sensor": {
-      "last_day_energy": { "name": "Last measured day consumption" },
-      "last_day": { "name": "Last measured day" },
-      "max_power": { "name": "Last measured maximum power" }
+      "last_day_energy": {
+        "name": "Last measured day consumption"
+      },
+      "last_day": {
+        "name": "Last measured day"
+      },
+      "month_energy": {
+        "name": "This month consumption"
+      },
+      "last_month_energy": {
+        "name": "Last month consumption"
+      },
+      "year_energy": {
+        "name": "This year consumption"
+      },
+      "last_year_energy": {
+        "name": "Last year consumption"
+      },
+      "max_power": {
+        "name": "Last measured maximum power"
+      },
+      "max_power_day": {
+        "name": "Last measured maximum power date"
+      },
+      "month_max_power": {
+        "name": "This month maximum power"
+      },
+      "month_max_power_day": {
+        "name": "This month maximum power date"
+      },
+      "year_max_power": {
+        "name": "This year maximum power"
+      },
+      "year_max_power_day": {
+        "name": "This year maximum power date"
+      },
+      "index": {
+        "name": "Index {slot}"
+      },
+      "last_day_slot": {
+        "name": "Last measured day consumption {slot}"
+      },
+      "distributor_index": {
+        "name": "Distributor index {slot}"
+      },
+      "distributor_last_day_slot": {
+        "name": "Last measured day distributor consumption {slot}"
+      },
+      "production_index": {
+        "name": "Production index {slot}"
+      },
+      "production_last_day_slot": {
+        "name": "Last measured day production {slot}"
+      },
+      "production_last_day_energy": {
+        "name": "Last measured day production"
+      },
+      "calendar": {
+        "name": "Tariff calendar"
+      },
+      "distributor_calendar": {
+        "name": "Distributor calendar"
+      },
+      "contract_status": {
+        "name": "Contract status"
+      },
+      "voltage": {
+        "name": "Voltage level"
+      },
+      "contract_start": {
+        "name": "Contract start"
+      },
+      "reading_nature": {
+        "name": "Last reading type",
+        "state": {
+          "real": "Actual",
+          "estimated": "Estimated",
+          "missing": "Missing",
+          "customer_card": "Read by customer"
+        }
+      },
+      "curve_collection": {
+        "name": "Load curve collection",
+        "state": {
+          "active": "Active",
+          "inactive": "Inactive",
+          "activating": "Activating",
+          "deactivating": "Deactivating"
+        }
+      },
+      "curve_recording": {
+        "name": "Load curve recording",
+        "state": {
+          "active": "Active",
+          "inactive": "Inactive",
+          "activating": "Activating",
+          "deactivating": "Deactivating"
+        }
+      }
     }
   }
 }

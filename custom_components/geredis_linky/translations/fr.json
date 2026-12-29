@@ -3,12 +3,17 @@
     "step": {
       "user": {
         "description": "Connectez-vous avec votre compte de l'espace client Linky Geredis (espace-client.linkygeredis.fr).",
-        "data": { "username": "Adresse e-mail", "password": "Mot de passe" }
+        "data": {
+          "username": "Adresse e-mail",
+          "password": "Mot de passe"
+        }
       },
       "reauth_confirm": {
         "title": "Nouvelle connexion",
         "description": "Le portail a refusé les identifiants de {username}. Si le mot de passe a expiré, renouvelez-le d'abord sur le portail.",
-        "data": { "password": "Mot de passe" }
+        "data": {
+          "password": "Mot de passe"
+        }
       }
     },
     "error": {
@@ -25,9 +30,105 @@
   },
   "entity": {
     "sensor": {
-      "last_day_energy": { "name": "Consommation du dernier jour mesuré" },
-      "last_day": { "name": "Dernier jour mesuré" },
-      "max_power": { "name": "Dernière puissance maximale" }
+      "last_day_energy": {
+        "name": "Consommation du dernier jour mesuré"
+      },
+      "last_day": {
+        "name": "Dernier jour mesuré"
+      },
+      "month_energy": {
+        "name": "Consommation du mois"
+      },
+      "last_month_energy": {
+        "name": "Consommation du mois précédent"
+      },
+      "year_energy": {
+        "name": "Consommation de l'année"
+      },
+      "last_year_energy": {
+        "name": "Consommation de l'année précédente"
+      },
+      "max_power": {
+        "name": "Dernière puissance maximale"
+      },
+      "max_power_day": {
+        "name": "Date de la dernière puissance maximale"
+      },
+      "month_max_power": {
+        "name": "Puissance maximale du mois"
+      },
+      "month_max_power_day": {
+        "name": "Date de la puissance maximale du mois"
+      },
+      "year_max_power": {
+        "name": "Puissance maximale de l'année"
+      },
+      "year_max_power_day": {
+        "name": "Date de la puissance maximale de l'année"
+      },
+      "index": {
+        "name": "Index {slot}"
+      },
+      "last_day_slot": {
+        "name": "Consommation {slot} du dernier jour mesuré"
+      },
+      "distributor_index": {
+        "name": "Index distributeur {slot}"
+      },
+      "distributor_last_day_slot": {
+        "name": "Consommation distributeur {slot} du dernier jour mesuré"
+      },
+      "production_index": {
+        "name": "Index production {slot}"
+      },
+      "production_last_day_slot": {
+        "name": "Production {slot} du dernier jour mesuré"
+      },
+      "production_last_day_energy": {
+        "name": "Production du dernier jour mesuré"
+      },
+      "calendar": {
+        "name": "Calendrier tarifaire"
+      },
+      "distributor_calendar": {
+        "name": "Calendrier du distributeur"
+      },
+      "contract_status": {
+        "name": "Statut du contrat"
+      },
+      "voltage": {
+        "name": "Niveau de tension"
+      },
+      "contract_start": {
+        "name": "Début du contrat"
+      },
+      "reading_nature": {
+        "name": "Nature du dernier relevé",
+        "state": {
+          "real": "Réel",
+          "estimated": "Estimé",
+          "missing": "Absent",
+          "customer_card": "Relevé par le client"
+        }
+      },
+      "curve_collection": {
+        "name": "Collecte de la courbe de charge",
+        "state": {
+          "active": "Activé",
+          "inactive": "Désactivé",
+          "activating": "Activation en cours",
+          "deactivating": "Désactivation en cours"
+        }
+      },
+      "curve_recording": {
+        "name": "Enregistrement de la courbe de charge",
+        "state": {
+          "active": "Activé",
+          "inactive": "Désactivé",
+          "activating": "Activation en cours",
+          "deactivating": "Désactivation en cours"
+        }
+      }
     }
   }
 }

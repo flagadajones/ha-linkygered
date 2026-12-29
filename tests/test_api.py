@@ -24,7 +24,9 @@ async def session(socket_enabled):
 
 async def test_login_and_token_renewal(portal, session):
     client = api.GeredisClient(session, " Moi@Example.com ", PASSWORD)
-    assert await client.get_meters() == [api.Meter(42, "17000000000001")]
+    assert await client.get_meters() == [
+        api.Meter(42, "17000000000001", "en service", "BT", date(2020, 1, 1))
+    ]
     portal.expire_tokens = 1
     assert len(await client.get_meters()) == 1
     assert portal.logins == 2
@@ -132,7 +134,83 @@ def test_daily_label_references_units_and_nan():
             },
         ]
     }
-    assert api.parse_daily(payload) == {
+    assert api.parse_measures(payload).main.daily == {
         date(2026, 6, 1): {"HP": 5.5},
         date(2026, 6, 3): {"HP": 2.5},
     }
+
+
+def test_periods_indexes_and_peaks():
+    def item(day, energy, index, nature="1"):
+        return {
+            "date": day,
+            "consommation": energy,
+            "index": index,
+            "natureReleve": nature,
+        }
+
+    def period(label, calendar, days, month, peaks):
+        slot = {
+            "etiquette": {"id": label, "mnemo": label},
+            "consommationsJournalieres": days,
+            "consommationsMensuelles": [
+                {"annee": 2026, "mois": 6, "consommation": month},
+                {"annee": 2026, "mois": 5, "consommation": "NaN"},
+            ],
+            "consommationsAnnuelles": [{"annee": "2026", "consommation": month}],
+        }
+        return {
+            "blocFournisseur": {
+                "libelleCalendrier": calendar,
+                "postesHorosaisonnier": [slot],
+            },
+            "puissancesMaximales": peaks,
+        }
+
+    peaks = {
+        "puissancesJournalieres": [
+            {"dateMesure": "20/06/2026", "puissanceMaximale": 3},
+            {"dateMesure": "21/06/2026", "puissanceMaximale": "NaN"},
+        ],
+        "puissancesMensuelles": [
+            {
+                "dateMesure": "02/06/2026",
+                "puissanceMaximale": 7000,
+                "unitePuissance": "VA",
+            }
+        ],
+    }
+    measures = api.parse_measures(
+        {
+            "periodesActivite": [
+                period("BASE", "Base", [item("01/06/2026", 5, 100)], 5, None),
+                period("HP", "HPHC", [item("20/06/2026", 7, 10, "3")], 7, peaks),
+            ]
+        }
+    )
+    assert measures.main.calendar == "HPHC"
+    # L'index de l'ancienne option n'est plus d'actualité.
+    assert measures.main.indexes == {"HP": api.Index(date(2026, 6, 20), 10)}
+    assert measures.monthly == {(2026, 6): 12}
+    assert measures.yearly == {2026: 12}
+    assert measures.reading_nature == "3"
+    assert measures.max_powers == [
+        api.MaxPower(date(2026, 6, 2), 7000),
+        api.MaxPower(date(2026, 6, 20), 3000),
+    ]
+
+
+def test_power_by_hour():
+    points = api.parse_load_curve(curve_payload(curve_values(date(2026, 6, 10))))
+    points[1] = (points[1][0], 3000.0)
+    hours = api.power_by_hour(points)
+    assert len(hours) == 24
+    assert hours[api.day_start(date(2026, 6, 10))] == (1000, 2000, 3000)
+
+
+def test_field_names_hide_values():
+    assert api.field_names([{"a": "secret", "b": [{"c": 1}, "secret"]}]) == [
+        "a",
+        "b",
+        "b.c",
+    ]

@@ -47,12 +47,21 @@ async def main(username: str, password: str) -> None:
                 print(f"  Du {first:%d/%m/%Y %H:%M} au {last:%d/%m/%Y %H:%M}")
                 kind = "début" if api.curve_labels_interval_start(points) else "fin"
                 print(f"  Horodatage interprété comme : {kind} du pas de mesure")
+            production = await client.get_production(meter, start)
+            print(f"  Calendrier : {measures.main.calendar}")
+            print(f"  Postes avec index : {', '.join(measures.main.indexes) or '-'}")
+            print(f"  Jours de production : {len(production.daily)}")
+            for peak in measures.max_powers[-1:]:
+                print(f"  Puissance maximale : {peak.volt_amperes:.0f} VA")
             print("  Jour         Total portail   Total courbe   Postes")
-            for day in sorted(measures.daily.keys() | curve.keys()):
-                slots = measures.daily.get(day, {})
+            for day in sorted(measures.main.daily.keys() | curve.keys()):
+                slots = measures.main.daily.get(day, {})
                 total = f"{sum(slots.values()):.2f} kWh" if slots else "-"
                 detail = f"{sum(curve[day].values()):.2f} kWh" if day in curve else "-"
                 print(f"  {day:%d/%m/%Y}  {total:>13}  {detail:>13}   {slots}")
+        print("\nChamps renvoyés par le portail (noms seulement) :")
+        for source, names in client.fields.items():
+            print(f"  {source} : {', '.join(names)}")
 
 
 if __name__ == "__main__":

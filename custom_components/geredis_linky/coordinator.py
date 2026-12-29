@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import logging
@@ -18,12 +19,17 @@ from homeassistant.components.recorder.statistics import (
     statistics_during_period,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy
+from homeassistant.const import UnitOfApparentPower, UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util, slugify
-from homeassistant.util.unit_conversion import EnergyConverter
+from homeassistant.util.unit_conversion import (
+    ApparentPowerConverter,
+    BaseUnitConverter,
+    EnergyConverter,
+    PowerConverter,
+)
 
 from .api import (
     PARIS,
@@ -32,10 +38,13 @@ from .api import (
     GeredisClient,
     GeredisError,
     MaxPower,
+    Measures,
     Meter,
+    Readings,
     curve_by_day,
     day_start,
     merge_energy,
+    power_by_hour,
 )
 from .const import DOMAIN, HISTORY_DAYS, REFRESH_DAYS, UPDATE_INTERVAL
 
@@ -44,26 +53,56 @@ _LOGGER = logging.getLogger(__name__)
 type GeredisConfigEntry = ConfigEntry[GeredisCoordinator]
 
 
+def _today() -> date:
+    return dt_util.utcnow().astimezone(PARIS).date()
+
+
 @dataclass
 class MeterData:
     """Dernières mesures connues d'un compteur."""
 
     meter: Meter
-    daily: dict[date, dict[str, float]] = field(default_factory=dict)
+    measures: Measures = field(default_factory=Measures)
+    production: Readings = field(default_factory=Readings)
     curve: dict[date, dict[datetime, float]] = field(default_factory=dict)
-    max_power: MaxPower | None = None
+    # Codes d'état de la courbe de charge.
+    collection: str | None = None
+    recording: str | None = None
+    today: date = field(default_factory=_today)
 
     @property
-    def last_day(self) -> date | None:
-        """Dernier jour mesuré."""
-        return max(self.daily, default=None)
+    def last_month(self) -> tuple[int, int]:
+        """Mois précédent."""
+        day = self.today.replace(day=1) - timedelta(days=1)
+        return day.year, day.month
 
-    @property
-    def last_day_energy(self) -> float | None:
-        """Consommation totale du dernier jour mesuré, en kWh."""
-        if (day := self.last_day) is None:
-            return None
-        return round(sum(self.daily[day].values()), 3)
+    def month_energy(self, month: tuple[int, int]) -> float | None:
+        """Consommation d'un mois, en kWh."""
+        if (value := self.measures.monthly.get(month)) is not None:
+            return value
+        return self._sum_days(lambda day: (day.year, day.month) == month)
+
+    def year_energy(self, year: int) -> float | None:
+        """Consommation d'une année, en kWh."""
+        if (value := self.measures.yearly.get(year)) is not None:
+            return value
+        return self._sum_days(lambda day: day.year == year)
+
+    def _sum_days(self, keep: Callable[[date], bool]) -> float | None:
+        totals = [
+            sum(slots.values())
+            for day, slots in self.measures.main.daily.items()
+            if keep(day)
+        ]
+        return sum(totals) if totals else None
+
+    def max_power(self, keep: Callable[[date], bool]) -> MaxPower | None:
+        """Plus forte puissance parmi les jours retenus."""
+        return max(
+            (power for power in self.measures.max_powers if keep(power.day)),
+            key=lambda power: power.volt_amperes,
+            default=None,
+        )
 
 
 class GeredisCoordinator(DataUpdateCoordinator[dict[str, MeterData]]):
@@ -84,6 +123,11 @@ class GeredisCoordinator(DataUpdateCoordinator[dict[str, MeterData]]):
         )
         self._client = client
 
+    @property
+    def fields(self) -> dict[str, list[str]]:
+        """Noms des champs renvoyés par le portail."""
+        return self._client.fields
+
     async def _async_update_data(self) -> dict[str, MeterData]:
         try:
             # La session précédente a expiré depuis longtemps.
@@ -99,40 +143,87 @@ class GeredisCoordinator(DataUpdateCoordinator[dict[str, MeterData]]):
 
     async def _update_meter(self, meter: Meter) -> MeterData:
         prefix = f"{DOMAIN}:{slugify(meter.reference)}"
+        name = f"Linky {meter.reference}"
         total_id = f"{prefix}_consumption"
-        first_day = await self._first_day(total_id)
-        start = day_start(first_day)
+        power_id = f"{prefix}_power"
 
-        measures = await self._client.get_measures(meter, start)
-        points = await self._client.get_load_curve(meter, start)
-        curve = await self.hass.async_add_executor_job(curve_by_day, points)
-        daily = {d: v for d, v in measures.daily.items() if d >= first_day}
-        curve = {d: v for d, v in curve.items() if d >= first_day}
+        # L'historique complet sert aux totaux du mois et de l'année.
+        history_start = day_start(_today() - timedelta(days=HISTORY_DAYS))
+        measures = await self._client.get_measures(meter, history_start)
+        first_day = min(
+            await self._first_day(total_id), await self._first_day(power_id)
+        )
+        points = await self._client.get_load_curve(meter, day_start(first_day))
+        curve, power = await self.hass.async_add_executor_job(
+            lambda: (curve_by_day(points), power_by_hour(points))
+        )
+        production = await self._optional(
+            self._client.get_production(meter, history_start)
+        )
+        # Garde-fou : un portail qui ignorerait le filtre renverrait la
+        # consommation, à ne surtout pas compter comme production.
+        if production is None or production.daily == measures.main.daily:
+            production = Readings()
         _LOGGER.debug(
-            "%d jours de consommation, %d jours de courbe", len(daily), len(curve)
+            "%d jours de consommation, %d de courbe, %d de production",
+            len(measures.main.daily),
+            len(curve),
+            len(production.daily),
         )
 
-        name = f"Linky {meter.reference}"
-        await self._import(total_id, name, start, merge_energy(daily, curve))
-
-        slots: dict[str, dict[date, DayEnergy]] = {}
-        for day, values in daily.items():
-            for slot, energy in values.items():
-                slots.setdefault(slot, {})[day] = DayEnergy(
-                    {day_start(day): energy}, False
-                )
-        for slot, days in slots.items():
-            await self._import(
-                f"{prefix}_{slugify(slot)}", f"{name} {slot}", start, days
+        await self._import(total_id, name, merge_energy(measures.main.daily, curve))
+        await self._import_slots(prefix, name, measures.main.daily)
+        if _slot_names(measures.distributor.daily) - _slot_names(measures.main.daily):
+            await self._import_slots(
+                f"{prefix}_grd", f"{name} distributeur", measures.distributor.daily
             )
-        return MeterData(meter, daily, curve, measures.max_power)
+        await self._import(
+            f"{prefix}_production",
+            f"{name} production",
+            merge_energy(production.daily, {}),
+        )
+        await self._import_power(
+            power_id, f"{name} puissance", UnitOfPower.WATT, PowerConverter, power
+        )
+        await self._import_power(
+            f"{prefix}_max_power",
+            f"{name} puissance maximale",
+            UnitOfApparentPower.VOLT_AMPERE,
+            ApparentPowerConverter,
+            {
+                day_start(peak.day): (peak.volt_amperes,) * 3
+                for peak in measures.max_powers
+            },
+        )
+        return MeterData(
+            meter,
+            measures,
+            production,
+            curve,
+            collection=await self._optional(
+                self._client.get_load_curve_state(meter, "determinerEtatCollecte")
+            ),
+            recording=await self._optional(
+                self._client.get_load_curve_state(meter, "determinerEtatEnregistrement")
+            ),
+        )
+
+    async def _optional[T](self, request: Awaitable[T]) -> T | None:
+        """Lire une donnée secondaire sans bloquer les consommations."""
+        try:
+            return await request
+        except GeredisAuthError:
+            raise
+        except GeredisError as err:
+            _LOGGER.debug("Donnée secondaire indisponible : %s", err)
+            return None
 
     async def _first_day(self, statistic_id: str) -> date:
-        """Choisir le premier jour à relire."""
-        today = dt_util.utcnow().astimezone(PARIS).date()
+        """Choisir le premier jour à importer pour une statistique."""
+        today = _today()
         oldest = today - timedelta(days=HISTORY_DAYS)
         last = await get_instance(self.hass).async_add_executor_job(
-            get_last_statistics, self.hass, 1, statistic_id, True, {"sum"}
+            get_last_statistics, self.hass, 1, statistic_id, True, {"mean", "sum"}
         )
         if not last:
             return oldest
@@ -140,14 +231,61 @@ class GeredisCoordinator(DataUpdateCoordinator[dict[str, MeterData]]):
         last_day = last_start.astimezone(PARIS).date()
         return max(oldest, min(last_day, today - timedelta(days=REFRESH_DAYS)))
 
+    async def _import_slots(
+        self, prefix: str, name: str, daily: dict[date, dict[str, float]]
+    ) -> None:
+        """Importer un total journalier par poste."""
+        slots: dict[str, dict[date, DayEnergy]] = {}
+        for day, values in daily.items():
+            for slot, energy in values.items():
+                slots.setdefault(slot, {})[day] = DayEnergy(
+                    {day_start(day): energy}, False
+                )
+        for slot, days in slots.items():
+            await self._import(f"{prefix}_{slugify(slot)}", f"{name} {slot}", days)
+
+    async def _import_power(
+        self,
+        statistic_id: str,
+        name: str,
+        unit: str,
+        converter: type[BaseUnitConverter],
+        hours: dict[datetime, tuple[float, float, float]],
+    ) -> None:
+        """Importer des puissances (min, moyenne, max)."""
+        if not hours:
+            return
+        start = day_start(await self._first_day(statistic_id))
+        async_add_external_statistics(
+            self.hass,
+            StatisticMetaData(
+                mean_type=StatisticMeanType.ARITHMETIC,
+                has_sum=False,
+                name=name,
+                source=DOMAIN,
+                statistic_id=statistic_id,
+                unit_class=converter.UNIT_CLASS,
+                unit_of_measurement=unit,
+            ),
+            [
+                StatisticData(start=hour, min=low, mean=mean, max=high)
+                for hour, (low, mean, high) in sorted(hours.items())
+                if hour >= start
+            ],
+        )
+
     async def _import(
         self,
         statistic_id: str,
         name: str,
-        start: datetime,
         days: dict[date, DayEnergy],
     ) -> None:
         """Fusionner les jours lus avec l'existant et recalculer les cumuls."""
+        if not days:
+            return
+        first_day = await self._first_day(statistic_id)
+        start = day_start(first_day)
+        days = {day: energy for day, energy in days.items() if day >= first_day}
         if not days:
             return
         recorder = get_instance(self.hass)
@@ -202,3 +340,7 @@ class GeredisCoordinator(DataUpdateCoordinator[dict[str, MeterData]]):
             ),
             statistics,
         )
+
+
+def _slot_names(daily: dict[date, dict[str, float]]) -> set[str]:
+    return {slot for values in daily.values() for slot in values}

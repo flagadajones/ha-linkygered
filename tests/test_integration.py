@@ -7,6 +7,7 @@ from homeassistant.components.recorder.statistics import statistics_during_perio
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -64,6 +65,28 @@ async def read(hass, statistic_id=TOTAL):
     return rows
 
 
+async def read_power(hass, key):
+    statistic_id = f"{DOMAIN}:17000000000001_{key}"
+    stats = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        dt_util.utc_from_timestamp(0),
+        None,
+        {statistic_id},
+        "hour",
+        None,
+        {"min", "mean", "max"},
+    )
+    return stats.get(statistic_id, [])
+
+
+def state(hass, key):
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"17000000000001_{key}"
+    )
+    return hass.states.get(entity_id).state if entity_id else None
+
+
 async def test_first_import(hass, entry, portal, today):
     portal.daily = {today - timedelta(days=n): (10, 6) for n in range(700, 0, -1)}
     portal.curve_days = [today - timedelta(days=n) for n in range(5, 0, -1)]
@@ -75,13 +98,32 @@ async def test_first_import(hass, entry, portal, today):
     assert (await read(hass, f"{DOMAIN}:17000000000001_hp"))[-1]["sum"] == 7000
     assert (await read(hass, f"{DOMAIN}:17000000000001_hc"))[-1]["sum"] == 4200
 
-    values = {
-        s.attributes.get("device_class"): s.state
-        for s in hass.states.async_all("sensor")
-    }
-    assert values["energy"] == "16.0"
-    assert values["date"] == (today - timedelta(days=1)).isoformat()
-    assert float(values["apparent_power"]) == 6500
+    yesterday = today - timedelta(days=1)
+    assert state(hass, "last_day_energy") == "16.0"
+    assert state(hass, "last_day") == yesterday.isoformat()
+    assert float(state(hass, "max_power")) == 6500
+    assert state(hass, "max_power_day") == yesterday.isoformat()
+    last_month = (today.replace(day=1) - timedelta(days=1)).day
+    assert float(state(hass, "last_month_energy")) == last_month * 16
+    assert float(state(hass, "index_hp")) == 1000 + yesterday.toordinal()
+    assert state(hass, "last_day_hc") == "6.0"
+    assert state(hass, "distributor_index_hpb") is not None
+    assert state(hass, "calendar") == "Heures creuses"
+    assert state(hass, "contract_status") == "en service"
+    assert state(hass, "voltage") == "BT"
+    assert state(hass, "contract_start") == "2020-01-01"
+    assert state(hass, "reading_nature") == "real"
+    assert state(hass, "curve_collection") == "active"
+    assert state(hass, "curve_recording") == "activating"
+    assert state(hass, "production_last_day_energy") is None
+
+    power = await read_power(hass, "power")
+    assert len(power) == hours
+    assert (power[0]["min"], power[0]["mean"], power[0]["max"]) == (1000,) * 3
+    assert len(await read_power(hass, "max_power")) == 700
+    assert await read(hass, f"{DOMAIN}:17000000000001_production") == []
+    distributor = await read(hass, f"{DOMAIN}:17000000000001_grd_hpb")
+    assert distributor[-1]["sum"] == 7000
 
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
     assert "17000000000001" not in str(diagnostics)
@@ -114,6 +156,32 @@ async def test_updates_do_not_double_count(hass, entry, portal, today):
     del portal.daily[today - timedelta(days=5)]
     await refresh(hass, entry)
     assert (await read(hass))[-1]["sum"] == pytest.approx(expected)
+
+
+async def test_production(hass, entry, portal, today):
+    portal.daily = {today - timedelta(days=n): (10, 6) for n in range(3, 0, -1)}
+    portal.ignore_groups = True
+    await setup(hass, entry)
+    production = f"{DOMAIN}:17000000000001_production"
+    assert await read(hass, production) == []
+
+    # La production apparaît après coup : capteurs et historique complet.
+    portal.ignore_groups = False
+    portal.production = {today - timedelta(days=n): (4, 1) for n in range(90, 0, -1)}
+    await refresh(hass, entry)
+    assert (await read(hass, production))[-1]["sum"] == 450
+    assert (await read(hass))[-1]["sum"] == 48
+    assert state(hass, "production_last_day_energy") == "5.0"
+    assert state(hass, "production_index_hp") is not None
+
+
+async def test_optional_data_failure_does_not_block(hass, entry, portal, today):
+    portal.daily = {today - timedelta(days=1): (12, 6)}
+    portal.optional_status = 500
+    await setup(hass, entry)
+    assert (await read(hass))[-1]["sum"] == 18
+    assert state(hass, "curve_collection") == "unknown"
+    assert float(state(hass, "max_power")) == 8250
 
 
 async def test_outage_keeps_data(hass, entry, portal, today):

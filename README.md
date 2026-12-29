@@ -5,9 +5,6 @@ Geredis (Deux-Sèvres), depuis l'espace client `espace-client.linkygeredis.fr`.
 
 Projet non officiel : l'API du portail n'est pas documentée et peut changer.
 
-> **Version 0.1.0, expérimentale** : testée avec un portail simulé, pas encore
-> validée avec un compte réel.
-
 ## Installation
 
 Home Assistant 2025.11 ou plus récent est nécessaire.
@@ -36,6 +33,8 @@ serait comptée en double.
 |---|---|
 | `Linky <n°>` | Total, par heure si la courbe de charge est disponible |
 | `Linky <n°> <poste>` | Un total par jour et par poste (HP, HC...) |
+| `Linky <n°> distributeur <poste>` | Idem, avec les postes du distributeur s'ils diffèrent |
+| `Linky <n°> production` | Énergie injectée par jour, à ajouter en **retour au réseau** |
 
 Le premier import couvre jusqu'à deux ans et peut durer quelques minutes.
 
@@ -43,20 +42,35 @@ Sans courbe de charge, le total de la journée est placé à minuit : les vues p
 jour, mois et année sont justes, mais pas le détail horaire. L'enregistrement et
 la collecte de la courbe s'activent dans l'espace client.
 
+Deux autres statistiques peuvent être affichées avec une carte **Graphique de
+statistiques** :
+
+| Statistique | Contenu |
+|---|---|
+| `Linky <n°> puissance` | Puissance min, moyenne et max de chaque heure (courbe de charge) |
+| `Linky <n°> puissance maximale` | Pic de chaque jour, en VA, placé à minuit |
+
 ## Capteurs
 
-- Consommation du dernier jour mesuré
-- Dernier jour mesuré
-- Dernière puissance maximale
+- **Consommation** : dernier jour mesuré, au total et par poste ; mois et année
+  en cours et précédents
+- **Index** de chaque poste, fournisseur et distributeur
+- **Production** : dernier jour mesuré et index, si le point injecte
+- **Puissance maximale** du dernier jour, du mois et de l'année, avec sa date
+- **Contrat** : calendriers tarifaires, statut, date de début, niveau de tension
+- **Qualité des données** : dernier jour mesuré, nature du relevé (réel ou
+  estimé), état de l'enregistrement et de la collecte de la courbe de charge
 
-Ils portent sur un jour passé. Pour le tableau de bord Énergie, utilisez les
-statistiques ci-dessus.
+Ils portent sur une période passée. Pour le tableau de bord Énergie, utilisez
+les statistiques ci-dessus.
 
 ## Limites
 
 - Pas de temps réel : les données sont celles que publie le portail, relues
   toutes les 6 heures.
-- La production solaire et les coûts ne sont pas importés.
+- Les coûts ne sont pas importés : le portail ne les fournit pas.
+- La production n'a pas encore été vérifiée avec un compte de producteur.
+- L'adresse, les contacts et les coordonnées bancaires ne sont pas importés.
 
 ## En cas de problème
 
@@ -68,7 +82,7 @@ les totaux du portail à ceux de la courbe de charge :
 
 Dans Home Assistant, le menu de l'intégration permet aussi de télécharger un
 diagnostic. Il ne contient ni identifiants ni numéro de compteur, mais il
-contient vos consommations récentes.
+contient vos consommations récentes et le nom des champs renvoyés par le portail.
 
 ## Tests
 

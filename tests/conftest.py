@@ -50,6 +50,9 @@ class FakePortal:
         self.expire_tokens = 0
         self.curve_status = 200
         self.curve_days: list[date] = []
+        self.production: dict[date, tuple[float, float]] = {}
+        self.ignore_groups = False
+        self.optional_status = 200
         self.daily: dict[date, tuple[float, float]] = {}
         self.requests: list[dict] = []
         self.challenge = ""
@@ -90,11 +93,24 @@ class FakePortal:
                 {
                     "id": 42,
                     "reference": "C1",
-                    "dateDebut": "2020-01-01",
-                    "pointDeService": {"reference": "17000000000001"},
+                    "dateDebut": "2020-01-01T00:00:00Z",
+                    "statut": {"code": "1", "libelle": "en service"},
+                    "pointDeService": {
+                        "reference": "17000000000001",
+                        "niveauDeTension": {"code": "3", "libelle": "BT"},
+                    },
                 }
             ]
         )
+
+    async def curve_state(self, request: web.Request) -> web.Response:
+        if not self._authorized(request):
+            return web.Response(status=401)
+        if self.optional_status != 200:
+            return web.Response(status=self.optional_status)
+        assert request.match_info["id"] == "42"
+        collection = request.match_info["action"] == "determinerEtatCollecte"
+        return web.json_response({"code": "0" if collection else "3"})
 
     async def history(self, request: web.Request) -> web.Response:
         if not self._authorized(request):
@@ -115,7 +131,13 @@ class FakePortal:
             return web.json_response(
                 {"periodesActivite": [{"courbe": {"valeurs": values}}]}
             )
-        days = {d: v for d, v in self.daily.items() if api.day_start(d) >= start}
+        source = self.daily
+        if groups == {"3"}:
+            if self.optional_status != 200:
+                return web.Response(status=self.optional_status)
+            if not self.ignore_groups:
+                source = self.production
+        days = {d: v for d, v in source.items() if api.day_start(d) >= start}
         slots = [
             {
                 "etiquette": {"id": f"e{i}", "mnemo": mnemo, "libelle": mnemo},
@@ -124,6 +146,8 @@ class FakePortal:
                         "date": d.strftime("%d/%m/%Y"),
                         "consommation": v[i],
                         "uniteConsommation": "kWh",
+                        "index": 1000 * (i + 1) + d.toordinal(),
+                        "natureReleve": {"code": "1"},
                     }
                     for d, v in days.items()
                 ],
@@ -131,15 +155,26 @@ class FakePortal:
             for i, mnemo in enumerate(("HP", "HC"))
         ]
         powers = [
-            {"date": d.strftime("%d/%m/%Y"), "heure": "19:00", "valeur": 6.5}
-            for d in days
+            {
+                "dateMesure": d.strftime("%d/%m/%Y"),
+                "puissanceMaximale": "6.5" if v[0] <= 10 else "8.25",
+                "unitePuissance": "kVA",
+            }
+            for d, v in days.items()
+        ]
+        grd_slots = [
+            {**slot, "etiquette": {"id": f"g{i}", "mnemo": mnemo}}
+            for i, (slot, mnemo) in enumerate(zip(slots, ("HPB", "HCB"), strict=True))
         ]
         return web.json_response(
             {
                 "periodesActivite": [
                     {
-                        "blocFournisseur": {"postesHorosaisonnier": slots},
-                        "blocGRD": {"postesHorosaisonnier": slots},
+                        "blocFournisseur": {
+                            "libelleCalendrier": "Heures creuses",
+                            "postesHorosaisonnier": slots,
+                        },
+                        "blocGRD": {"postesHorosaisonnier": grd_slots},
                         "puissancesMaximales": {"puissancesJournalieres": powers},
                     }
                 ]
@@ -166,6 +201,10 @@ async def portal(socket_enabled, monkeypatch):
     app.router.add_get(f"{prefix}/auth/authorize-internet", fake.authorize)
     app.router.add_post(f"{prefix}/auth/tokenUtilisateurInternet", fake.token)
     app.router.add_get(f"{prefix}/rest/produits/pointsAccesServicesClient", fake.meters)
+    app.router.add_get(
+        f"{prefix}/rest/produits/pointsAccesServicesClient/{{id}}/{{action}}",
+        fake.curve_state,
+    )
     app.router.add_post(
         f"{prefix}/rest/interfaces/aelgrd/historiqueDeMesure", fake.history
     )
